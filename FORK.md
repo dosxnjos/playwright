@@ -393,6 +393,12 @@ no token logs a warning and keeps the default. Not `-s local` servers: the deskt
 loads them. To save a new or rotated extension token, run `scripts/gravar-token-perfil.ps1 -Variante <name> [-Perfil "Profile N"]`
 (`powershell -ExecutionPolicy Bypass -File ...`): it writes Doppler (`harness/prd`) and `~/.claude.json` and never prints it.
 
+**The vault is read again at launch (02/12/2026).** `envFromVault` runs first: when the launch came from the vault (its env already
+has `PLAYWRIGHT_MCP_EXTENSION_TOKEN__<variant>` entries) the extension tokens and profile folders are re-read from
+`~/.claude.json` and win over the inherited env. Why: after a rotation, a conversation opened before it kept the dead token in
+memory, and even a server respawn by Claude Code brought it back. Now `/mcp` → Reconnect is enough. A caller with its own tokens
+(controle-gastos, tests) has no `__<variant>` entries and is left alone; a missing or broken file changes nothing.
+
 **AI-opened sessions never use the extension.** Sessions with `CENTRAL_ORIGEM="ia:<route>"` get
 `--browser chromium --isolated --headless` (`argvForAiSession`), and `PLAYWRIGHT_MCP_EXTENSION` is dropped from their
 env (`envForAiSession`): overnight there is no human to accept the connection and the first tool call used to hang for
