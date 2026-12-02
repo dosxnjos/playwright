@@ -236,6 +236,41 @@ function variantForFolder(table, cwd) {
   return best;
 }
 
+// A token rotation (02/12/2026) leaves every conversation opened before it holding the old token in memory: Claude Code
+// respawns this wrapper with the env it read at start, so even killing the server (or "Reconnect") brought back the dead
+// token ("did not connect within 30s"). So at launch the extension tokens and their profile folders are read again from
+// ~/.claude.json (the vault the rotation script writes), and win over the inherited env. Only when this launch came from
+// that vault (it already has `PLAYWRIGHT_MCP_EXTENSION_TOKEN__<variant>` entries): a caller with its own tokens
+// (controle-gastos, a test) never has them, so it is left alone. Missing or unreadable file -> env unchanged.
+function envFromVault(env, argv, { file = path.join(os.homedir(), '.claude.json'), log: logFn = log } = {}) {
+  if (!isExtensionMode(env, argv))
+    return env;
+  const prefix = 'PLAYWRIGHT_MCP_EXTENSION_TOKEN__';
+  if (!Object.keys(env).some(key => key.startsWith(prefix)))
+    return env;
+  let fresh;
+  try {
+    fresh = JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.playwright.env;
+  } catch {
+    return env;
+  }
+  if (!fresh || typeof fresh !== 'object')
+    return env;
+  const merged = { ...env };
+  let changed = 0;
+  for (const [key, value] of Object.entries(fresh)) {
+    const mine = key === 'PLAYWRIGHT_MCP_EXTENSION_TOKEN' || key.startsWith(prefix) || key.startsWith('PLAYWRIGHT_MCP_PROFILE_DIR_NAME__');
+    if (!mine || typeof value !== 'string' || !value || merged[key] === value)
+      continue;
+    merged[key] = value;
+    changed++;
+  }
+  if (!changed)
+    return env;
+  logFn(`extension token vault read again from ~/.claude.json (${changed} entries differed from the inherited env)`);
+  return merged;
+}
+
 // Runs before envForActiveProfile: swaps the active token for the folder's variant, and the profile follows.
 // No table, no match or not extension mode -> env unchanged. A variant without a vault token -> warning, default kept.
 function envForFolder(env, argv, { cwd, tablePath = profileTablePath(env), log: logFn = log } = {}) {
@@ -592,7 +627,7 @@ function main() {
   const aiSession = argv !== rawArgv;
   const sessionTemp = aiSession ? prepareSessionTemp(sessionTempRoot(), process.pid, { env: process.env }) : null;
   const sessionEnv = envForAiSession(process.env, process.env.CENTRAL_ORIGEM, sessionTemp);
-  const env = envForActiveProfile(envForFolder(sessionEnv, argv, { cwd: process.cwd() }), argv);
+  const env = envForActiveProfile(envForFolder(envFromVault(sessionEnv, argv), argv, { cwd: process.cwd() }), argv);
   if (aiSession)
     log(`CENTRAL_ORIGEM=${process.env.CENTRAL_ORIGEM}: AI-opened session, swapping extension mode for isolated headless chromium`);
   const onExit = sessionTemp ? () => removeSessionTemp(sessionTemp) : undefined;
@@ -622,6 +657,7 @@ module.exports = {
   argvForAiSession,
   envForAiSession,
   envForActiveProfile,
+  envFromVault,
   envForFolder,
   variantForFolder,
   retentionDays,

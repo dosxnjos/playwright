@@ -498,6 +498,39 @@ test('folder (r): a variant without a vault token, a broken table or an explicit
   assert.match(pinned.lines.join('\n'), /ignored: PLAYWRIGHT_MCP_PROFILE_DIR_NAME is set explicitly/);
 });
 
+function claudeJson(env) {
+  const file = path.join(tempDir(), '.claude.json');
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { playwright: { env } } }));
+  return file;
+}
+
+test('vault (q): a launch from the vault reads the rotated tokens again; stale inherited env loses', () => {
+  const rotated = { ...VAULT, PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'tok-novo', PLAYWRIGHT_MCP_EXTENSION_TOKEN__padrao: 'tok-novo' };
+  const log = collectingLog();
+  const env = wrapper.envFromVault(VAULT, EXT, { file: claudeJson(rotated), log });
+  assert.strictEqual(env.PLAYWRIGHT_MCP_EXTENSION_TOKEN, 'tok-novo');
+  assert.strictEqual(env.PLAYWRIGHT_MCP_EXTENSION_TOKEN__padrao, 'tok-novo');
+  assert.strictEqual(env.PLAYWRIGHT_MCP_EXTENSION_TOKEN__jacira, 'tok-jacira');
+  assert.strictEqual(env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME__padrao, 'Profile 13');
+  assert.strictEqual(VAULT.PLAYWRIGHT_MCP_EXTENSION_TOKEN__padrao === 'tok-novo', false, 'the inherited env object is not mutated');
+  assert.match(log.lines.join('\n'), /read again from ~\/\.claude\.json \(2 entries/);
+  assert.ok(!log.lines.join('\n').includes('tok-novo'), 'a token is never logged');
+});
+
+test('vault (r): nothing to change, no vault in the env, AI session, missing or broken file: env untouched', () => {
+  const same = collectingLog();
+  assert.strictEqual(wrapper.envFromVault(VAULT, EXT, { file: claudeJson({ ...VAULT }), log: same }), VAULT);
+  assert.deepStrictEqual(same.lines, []);
+  const own = { PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'tok-do-chamador', PLAYWRIGHT_MCP_PROFILE_DIR_NAME: 'Profile 7' };
+  assert.strictEqual(wrapper.envFromVault(own, EXT, { file: claudeJson({ PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'outro', PLAYWRIGHT_MCP_EXTENSION_TOKEN__x: 'y' }), log: collectingLog() }), own, 'a caller with its own tokens is left alone');
+  assert.strictEqual(wrapper.envFromVault(VAULT, ['--browser', 'chromium', '--headless'], { file: claudeJson({ ...VAULT, PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'z' }), log: collectingLog() }), VAULT, 'AI sessions are not extension mode');
+  assert.strictEqual(wrapper.envFromVault(VAULT, EXT, { file: path.join(tempDir(), 'nao-existe.json'), log: collectingLog() }), VAULT);
+  const broken = path.join(tempDir(), '.claude.json');
+  fs.writeFileSync(broken, '{ not json');
+  assert.strictEqual(wrapper.envFromVault(VAULT, EXT, { file: broken, log: collectingLog() }), VAULT);
+  assert.strictEqual(wrapper.envFromVault(VAULT, EXT, { file: claudeJson({ PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'a', PATH: 'não é do cofre' }), log: collectingLog() }).PATH, undefined, 'only vault keys are read');
+});
+
 (async () => {
   let failed = 0;
   for (const { name, fn } of tests) {
